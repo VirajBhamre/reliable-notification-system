@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: api-service
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:app}
+    password: ${RABBITMQ_PASSWORD:app}
+    publisher-confirm-type: correlated
+    template:
+      mandatory: true
+
+server:
+  port: ${SERVER_PORT:8080}
+  # So Swagger UI and OpenAPI JSON use the browser origin when behind NGINX (e.g. http://localhost:80).
+  forward-headers-strategy: framework
+
+# Optional: full base URL for "Try it out" (e.g. http://localhost:80). Leave blank to use same origin as the UI.
+openapi:
+  server-url: ${OPENAPI_SERVER_URL:}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+  show-actuator: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  level:
+    root: WARN

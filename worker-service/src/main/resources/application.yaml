@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: worker-service
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:app}
+    password: ${RABBITMQ_PASSWORD:app}
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 100
+        consumer-batch-enabled: true
+        concurrency: 1
+        max-concurrency: 1
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/notifications}
+    username: ${SPRING_DATASOURCE_USERNAME:app}
+    password: ${SPRING_DATASOURCE_PASSWORD:app}
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+
+server:
+  port: ${SERVER_PORT:8081}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  level:
+    root: WARN
+
+notification:
+  worker:
+    channel: ${WORKER_CHANNEL:EMAIL}
+    queue: ${WORKER_QUEUE:email.main}
+  delivery:
+    email-base-url: ${MOCK_EMAIL_BASE_URL:http://localhost:8101}
+    sms-base-url: ${MOCK_SMS_BASE_URL:http://localhost:8102}
+  retry:
+    max-attempts: ${MAX_RETRY_ATTEMPTS:8}
+    ttl-base-ms: ${RETRY_TTL_BASE_MS:2000}

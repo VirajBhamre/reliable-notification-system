@@ -1,0 +1,222 @@
+# Client → NGINX → API → RabbitMQ → Workers (3 email + 3 SMS) → Mock Email/SMS → PostgreSQL
+# API: single replica behind NGINX (least_conn upstream in infra/nginx). Scale API via extra services + upstream edits.
+#
+# Default published URLs (host → container): NGINX http://localhost:80 (Swagger UI http://localhost:80/swagger-ui.html, OpenAPI JSON http://localhost:80/v3/api-docs), Postgres localhost:5432, RabbitMQ localhost:5672, RabbitMQ management UI http://localhost:15672
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: notifications
+    volumes:
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d notifications"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./infra/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 50s
+
+  mock-email:
+    image: notification-system-mock-delivery:latest
+    build:
+      context: ./mock-delivery-service
+    expose:
+      - "8080"
+    environment:
+      SERVER_PORT: "8080"
+      MOCK_FAILURE_RATE: "0.12"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  # Same image as mock-email; only mock-email runs `build` to avoid parallel tag races (AlreadyExists).
+  mock-sms:
+    image: notification-system-mock-delivery:latest
+    depends_on:
+      - mock-email
+    expose:
+      - "8080"
+    environment:
+      SERVER_PORT: "8080"
+      MOCK_FAILURE_RATE: "0.12"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  api-service:
+    build:
+      context: ./api-service
+    expose:
+      - "8080"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: app
+      RABBITMQ_PASSWORD: app
+      SERVER_PORT: "8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 60s
+
+  nginx:
+    image: nginx:1.26-alpine
+    ports:
+      - "80:80"
+    depends_on:
+      api-service:
+        condition: service_healthy
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/conf.d:/etc/nginx/conf.d:ro
+
+  # Sole `build` for worker image; other worker-* services reuse the tag (avoids parallel build races).
+  worker-email-1:
+    image: notification-system-worker:latest
+    build:
+      context: ./worker-service
+    expose:
+      - "8081"
+    environment: &worker-env
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: app
+      RABBITMQ_PASSWORD: app
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/notifications
+      SPRING_DATASOURCE_USERNAME: app
+      SPRING_DATASOURCE_PASSWORD: app
+      MOCK_EMAIL_BASE_URL: http://mock-email:8080
+      MOCK_SMS_BASE_URL: http://mock-sms:8080
+      SERVER_PORT: "8081"
+      WORKER_CHANNEL: EMAIL
+      WORKER_QUEUE: email.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy
+
+  worker-email-2:
+    image: notification-system-worker:latest
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: EMAIL
+      WORKER_QUEUE: email.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy
+
+  worker-email-3:
+    image: notification-system-worker:latest
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: EMAIL
+      WORKER_QUEUE: email.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy
+
+  worker-sms-1:
+    image: notification-system-worker:latest
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: SMS
+      WORKER_QUEUE: sms.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy
+
+  worker-sms-2:
+    image: notification-system-worker:latest
+    build:
+      context: ./worker-service
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: SMS
+      WORKER_QUEUE: sms.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy
+
+  worker-sms-3:
+    image: notification-system-worker:latest
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: SMS
+      WORKER_QUEUE: sms.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email:
+        condition: service_healthy
+      mock-sms:
+        condition: service_healthy

@@ -1,0 +1,22 @@
+# Build output
+**/target/
+**/build/
+!**/src/**/target/
+!**/src/**/build/
+
+# Maven wrapper jar (regenerate with mvn -N wrapper)
+**/.mvn/wrapper/maven-wrapper.jar
+
+# IDE / OS
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+*.log
+
+# Env files (keep examples if you add them)
+.env
+.env.*
+!.env.example
