@@ -1,11 +1,16 @@
 # Client → NGINX → API → RabbitMQ → Workers (3 email + 3 SMS) → Mock Email/SMS → PostgreSQL
 # API: single replica behind NGINX (least_conn upstream in infra/nginx). Scale API via extra services + upstream edits.
 #
-# Default published URLs (host → container): NGINX http://localhost:80 (Swagger UI http://localhost:80/swagger-ui.html, OpenAPI JSON http://localhost:80/v3/api-docs), Postgres localhost:5432, RabbitMQ localhost:5672, RabbitMQ management UI http://localhost:15672
+# Default published URLs (host → container): NGINX http://localhost:80 (Swagger UI http://localhost:80/swagger-ui.html, OpenAPI JSON http://localhost:80/v3/api-docs), Postgres localhost:5432, RabbitMQ localhost:5672, RabbitMQ management UI http://localhost:15672, Prometheus http://localhost:9090, Grafana http://localhost:3000 (admin/admin)
+
+networks:
+  notification-net:
+    driver: bridge
 
 services:
   postgres:
     image: postgres:16-alpine
+    networks: [notification-net]
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: app
@@ -20,15 +25,39 @@ services:
       timeout: 5s
       retries: 20
 
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    networks: [notification-net]
+    environment:
+      DATA_SOURCE_NAME: "postgresql://app:app@postgres:5432/notifications?sslmode=disable"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "9187"
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    networks: [notification-net]
+    pid: host
+    command:
+      - "--path.rootfs=/host"
+    volumes:
+      - "/:/host:ro,rslave"
+    expose:
+      - "9100"
+
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     hostname: rabbitmq
+    networks: [notification-net]
     ports:
       - "5672:5672"
       - "15672:15672"
     volumes:
       - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
       - ./infra/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+      - ./infra/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -36,8 +65,46 @@ services:
       retries: 10
       start_period: 50s
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    networks: [notification-net]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      api-service:
+        condition: service_healthy
+      postgres-exporter:
+        condition: service_started
+      node-exporter:
+        condition: service_started
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    networks: [notification-net]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_DEFAULT_THEME: dark
+    volumes:
+      - ./infra/grafana/datasource.yml:/etc/grafana/provisioning/datasources/datasource.yml:ro
+      - ./infra/grafana/dashboard-provider.yml:/etc/grafana/provisioning/dashboards/default.yml:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
   mock-email:
     image: notification-system-mock-delivery:latest
+    networks: [notification-net]
     build:
       context: ./mock-delivery-service
     expose:
@@ -55,6 +122,7 @@ services:
   # Same image as mock-email; only mock-email runs `build` to avoid parallel tag races (AlreadyExists).
   mock-sms:
     image: notification-system-mock-delivery:latest
+    networks: [notification-net]
     depends_on:
       - mock-email
     expose:
@@ -72,6 +140,7 @@ services:
   api-service:
     build:
       context: ./api-service
+    networks: [notification-net]
     expose:
       - "8080"
     environment:
@@ -91,6 +160,7 @@ services:
 
   nginx:
     image: nginx:1.26-alpine
+    networks: [notification-net]
     ports:
       - "80:80"
     depends_on:
@@ -103,6 +173,7 @@ services:
   # Sole `build` for worker image; other worker-* services reuse the tag (avoids parallel build races).
   worker-email-1:
     image: notification-system-worker:latest
+    networks: [notification-net]
     build:
       context: ./worker-service
     expose:
@@ -131,6 +202,7 @@ services:
 
   worker-email-2:
     image: notification-system-worker:latest
+    networks: [notification-net]
     expose:
       - "8081"
     environment:
@@ -149,6 +221,7 @@ services:
 
   worker-email-3:
     image: notification-system-worker:latest
+    networks: [notification-net]
     expose:
       - "8081"
     environment:
@@ -167,6 +240,7 @@ services:
 
   worker-sms-1:
     image: notification-system-worker:latest
+    networks: [notification-net]
     expose:
       - "8081"
     environment:
@@ -185,8 +259,7 @@ services:
 
   worker-sms-2:
     image: notification-system-worker:latest
-    build:
-      context: ./worker-service
+    networks: [notification-net]
     expose:
       - "8081"
     environment:
@@ -205,6 +278,7 @@ services:
 
   worker-sms-3:
     image: notification-system-worker:latest
+    networks: [notification-net]
     expose:
       - "8081"
     environment:

@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -16,6 +17,9 @@ import com.worker_service.worker_service.delivery.DeliveryOutcome;
 import com.worker_service.worker_service.delivery.MockDeliveryClient;
 import com.worker_service.worker_service.domain.NotificationChannel;
 import com.worker_service.worker_service.processing.NotificationProcessingService;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
@@ -32,16 +36,24 @@ public class NotificationBatchListener {
 	private final NotificationProcessingService processingService;
 	private final RabbitTemplate rabbitTemplate;
 	private final NotificationProperties properties;
+	private final MeterRegistry meterRegistry;
+	private final Timer batchTimer;
 
 	public NotificationBatchListener(JsonMapper jsonMapper, ExecutorService notificationWorkerExecutor,
 			MockDeliveryClient deliveryClient, NotificationProcessingService processingService,
-			RabbitTemplate rabbitTemplate, NotificationProperties properties) {
+			RabbitTemplate rabbitTemplate, NotificationProperties properties, MeterRegistry meterRegistry) {
 		this.jsonMapper = jsonMapper;
 		this.notificationWorkerExecutor = notificationWorkerExecutor;
 		this.deliveryClient = deliveryClient;
 		this.processingService = processingService;
 		this.rabbitTemplate = rabbitTemplate;
 		this.properties = properties;
+		this.meterRegistry = meterRegistry;
+		this.batchTimer = Timer.builder("notification.batch.duration")
+				.description("Time to process one prefetched batch (parse, deliver mock, DB updates, ack/republish)")
+				.tag("channel", properties.getWorker().getChannel())
+				.publishPercentileHistogram()
+				.register(meterRegistry);
 	}
 
 	@RabbitListener(queues = "${notification.worker.queue}", containerFactory = "batchListenerContainerFactory")
@@ -50,11 +62,25 @@ public class NotificationBatchListener {
 			return;
 		}
 
+		long batchStartNs = System.nanoTime();
+		try {
+			processBatch(messages, channel);
+		}
+		finally {
+			batchTimer.record(System.nanoTime() - batchStartNs, TimeUnit.NANOSECONDS);
+		}
+	}
+
+	private void processBatch(List<Message> messages, Channel channel) throws IOException {
 		List<CompletableFuture<ProcessedMessage>> futures = new ArrayList<>();
 		for (Message message : messages) {
 			futures.add(CompletableFuture.supplyAsync(() -> processSingle(message), notificationWorkerExecutor));
 		}
 		List<ProcessedMessage> results = futures.stream().map(CompletableFuture::join).toList();
+
+		for (ProcessedMessage processed : results) {
+			recordOutcome(processed);
+		}
 
 		List<UUID> sentIds = new ArrayList<>();
 		for (ProcessedMessage processed : results) {
@@ -83,6 +109,25 @@ public class NotificationBatchListener {
 		}
 	}
 
+	private void recordOutcome(ProcessedMessage processed) {
+		String channelTag = processed.message() != null ? processed.message().channel().name() : properties.getWorker().getChannel();
+		DeliveryOutcome o = processed.outcome();
+		String outcome;
+		if (o instanceof DeliveryOutcome.Success) {
+			outcome = "success";
+		}
+		else if (o instanceof DeliveryOutcome.TemporaryFailure) {
+			outcome = "temporary_failure";
+		}
+		else if (o instanceof DeliveryOutcome.PermanentFailure) {
+			outcome = "permanent_failure";
+		}
+		else {
+			throw new IllegalStateException("Unexpected outcome: " + o);
+		}
+		meterRegistry.counter("notification.messages.processed", "channel", channelTag, "outcome", outcome).increment();
+	}
+
 	private ProcessedMessage processSingle(Message message) {
 		long tag = message.getMessageProperties().getDeliveryTag();
 		try {
@@ -109,6 +154,7 @@ public class NotificationBatchListener {
 		int updated = processingService.currentRetryCount(message.notificationId());
 		long ttlMs = computeBackoffMs(updated);
 		String retryQueue = retryQueue(message.channel());
+		meterRegistry.counter("notification.routing.retry", "channel", message.channel().name()).increment();
 		sendJson("", retryQueue, message, ttlMs);
 	}
 
@@ -118,6 +164,7 @@ public class NotificationBatchListener {
 		}
 		processingService.markFinalFailed(message.notificationId(), reason);
 		String dlq = dlqQueue(message.channel());
+		meterRegistry.counter("notification.routing.dlq", "channel", message.channel().name()).increment();
 		sendJson("", dlq, message, null);
 	}
 

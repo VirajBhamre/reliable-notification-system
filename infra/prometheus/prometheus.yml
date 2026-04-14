@@ -1,0 +1,55 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: api-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api-service:8080"]
+
+  - job_name: worker-email-1
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-email-1:8081"]
+
+  - job_name: worker-email-2
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-email-2:8081"]
+
+  - job_name: worker-email-3
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-email-3:8081"]
+
+  - job_name: worker-sms-1
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-sms-1:8081"]
+
+  - job_name: worker-sms-2
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-sms-2:8081"]
+
+  - job_name: worker-sms-3
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-sms-3:8081"]
+
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ["postgres-exporter:9187"]

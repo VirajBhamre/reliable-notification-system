@@ -38,6 +38,11 @@ management:
     health:
       probes:
         enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+      worker_channel: ${WORKER_CHANNEL:EMAIL}
+      worker_queue: ${WORKER_QUEUE:email.main}
 
 logging:
   level:

@@ -39,7 +39,7 @@ public class NotificationController {
 			content = @Content(schema = @Schema(implementation = NotificationAcceptedResponse.class)))
 	@ApiResponse(responseCode = "400", description = "Validation error")
 	public NotificationAcceptedResponse enqueue(@Valid @RequestBody NotificationRequest request) {
-		UUID id = UUID.randomUUID();
+		UUID id = request.notificationId() != null ? request.notificationId() : UUID.randomUUID();
 		NotificationEnvelope envelope = new NotificationEnvelope(id, request.channel(), request.recipient(), request.body());
 		publisher.publish(envelope);
 		return new NotificationAcceptedResponse(id);

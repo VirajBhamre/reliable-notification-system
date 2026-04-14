@@ -8,6 +8,8 @@
 **/.mvn/wrapper/maven-wrapper.jar
 
 # IDE / OS
+.cursor/
+.cursorrules
 .idea/
 *.iml
 *.ipr
