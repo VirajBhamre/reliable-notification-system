@@ -12,3 +12,11 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications (status);
 CREATE INDEX IF NOT EXISTS idx_notifications_channel ON notifications (channel);
+
+-- Worker idempotency: lease prevents duplicate in-flight delivery; completed rows use distant lease_until.
+CREATE TABLE IF NOT EXISTS worker_message_idempotency (
+    message_id UUID PRIMARY KEY,
+    lease_until TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_worker_idempotency_lease ON worker_message_idempotency (lease_until);

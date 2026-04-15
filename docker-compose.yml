@@ -1,4 +1,4 @@
-# Client → NGINX → API → RabbitMQ → Workers (3 email + 3 SMS) → Mock Email/SMS → PostgreSQL
+# Client → NGINX → API → RabbitMQ → Workers (4 email + 3 SMS) → mock-*-lb (2 mocks each) → PostgreSQL
 # API: single replica behind NGINX (least_conn upstream in infra/nginx). Scale API via extra services + upstream edits.
 #
 # Default published URLs (host → container): NGINX http://localhost:80 (Swagger UI http://localhost:80/swagger-ui.html, OpenAPI JSON http://localhost:80/v3/api-docs), Postgres localhost:5432, RabbitMQ localhost:5672, RabbitMQ management UI http://localhost:15672, Prometheus http://localhost:9090, Grafana http://localhost:3000 (admin/admin)
@@ -11,6 +11,7 @@ services:
   postgres:
     image: postgres:16-alpine
     networks: [notification-net]
+    command: ["postgres", "-c", "max_connections=600"]
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: app
@@ -111,7 +112,23 @@ services:
       - "8080"
     environment:
       SERVER_PORT: "8080"
-      MOCK_FAILURE_RATE: "0.12"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  mock-email-2:
+    image: notification-system-mock-delivery:latest
+    networks: [notification-net]
+    depends_on:
+      mock-email:
+        condition: service_healthy
+    expose:
+      - "8080"
+    environment:
+      SERVER_PORT: "8080"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
       interval: 10s
@@ -124,18 +141,75 @@ services:
     image: notification-system-mock-delivery:latest
     networks: [notification-net]
     depends_on:
-      - mock-email
+      mock-email:
+        condition: service_healthy
     expose:
       - "8080"
     environment:
       SERVER_PORT: "8080"
-      MOCK_FAILURE_RATE: "0.12"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 40s
+
+  mock-sms-2:
+    image: notification-system-mock-delivery:latest
+    networks: [notification-net]
+    depends_on:
+      mock-sms:
+        condition: service_healthy
+    expose:
+      - "8080"
+    environment:
+      SERVER_PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  mock-email-lb:
+    image: notification-system-mock-lb:latest
+    networks: [notification-net]
+    build:
+      context: ./infra/mock-lb
+    depends_on:
+      mock-email:
+        condition: service_healthy
+      mock-email-2:
+        condition: service_healthy
+    volumes:
+      - ./infra/mock-lb/mock-email-lb.conf:/etc/nginx/conf.d/default.conf:ro
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mock-sms-lb:
+    image: notification-system-mock-lb:latest
+    networks: [notification-net]
+    depends_on:
+      mock-sms:
+        condition: service_healthy
+      mock-sms-2:
+        condition: service_healthy
+    volumes:
+      - ./infra/mock-lb/mock-sms-lb.conf:/etc/nginx/conf.d/default.conf:ro
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   api-service:
     build:
@@ -185,8 +259,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/notifications
       SPRING_DATASOURCE_USERNAME: app
       SPRING_DATASOURCE_PASSWORD: app
-      MOCK_EMAIL_BASE_URL: http://mock-email:8080
-      MOCK_SMS_BASE_URL: http://mock-sms:8080
+      MOCK_EMAIL_BASE_URL: http://mock-email-lb:8080
+      MOCK_SMS_BASE_URL: http://mock-sms-lb:8080
       SERVER_PORT: "8081"
       WORKER_CHANNEL: EMAIL
       WORKER_QUEUE: email.main
@@ -195,9 +269,9 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
         condition: service_healthy
 
   worker-email-2:
@@ -214,9 +288,9 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
         condition: service_healthy
 
   worker-email-3:
@@ -233,9 +307,28 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
+        condition: service_healthy
+
+  worker-email-4:
+    image: notification-system-worker:latest
+    networks: [notification-net]
+    expose:
+      - "8081"
+    environment:
+      <<: *worker-env
+      WORKER_CHANNEL: EMAIL
+      WORKER_QUEUE: email.main
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mock-email-lb:
+        condition: service_healthy
+      mock-sms-lb:
         condition: service_healthy
 
   worker-sms-1:
@@ -252,9 +345,9 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
         condition: service_healthy
 
   worker-sms-2:
@@ -271,9 +364,9 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
         condition: service_healthy
 
   worker-sms-3:
@@ -290,7 +383,7 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mock-email:
+      mock-email-lb:
         condition: service_healthy
-      mock-sms:
+      mock-sms-lb:
         condition: service_healthy

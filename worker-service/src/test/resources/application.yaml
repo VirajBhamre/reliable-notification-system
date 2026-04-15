@@ -1,0 +1,32 @@
+notification:
+  worker:
+    channel: EMAIL
+    queue: email.main
+    max-in-flight: 10
+  delivery:
+    email-base-url: http://127.0.0.1:9
+    sms-base-url: http://127.0.0.1:9
+  retry:
+    max-attempts: 5
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:worker_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    defer-datasource-initialization: true
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:test-schema.sql
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false

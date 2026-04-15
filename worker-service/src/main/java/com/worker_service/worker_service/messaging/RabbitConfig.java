@@ -24,7 +24,7 @@ public class RabbitConfig {
 		factory.setConnectionFactory(connectionFactory);
 		factory.setMessageConverter(new SimpleMessageConverter());
 		factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
-		factory.setPrefetchCount(100);
+		factory.setPrefetchCount(400);
 		factory.setConsumerBatchEnabled(true);
 		factory.setBatchListener(true);
 		factory.setConcurrentConsumers(1);

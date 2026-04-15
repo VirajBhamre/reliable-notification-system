@@ -1,0 +1,13 @@
+{
+  "name": "mock-delivery-service",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Lightweight mock email/SMS delivery for load tests",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

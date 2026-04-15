@@ -22,3 +22,6 @@
 .env
 .env.*
 !.env.example
+
+# Local incident / tuning notes (not versioned)
+problems-faced.md

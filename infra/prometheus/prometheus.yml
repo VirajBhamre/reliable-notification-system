@@ -27,6 +27,11 @@ scrape_configs:
     static_configs:
       - targets: ["worker-email-3:8081"]
 
+  - job_name: worker-email-4
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["worker-email-4:8081"]
+
   - job_name: worker-sms-1
     metrics_path: /actuator/prometheus
     static_configs:

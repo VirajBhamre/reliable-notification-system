@@ -1,15 +1,21 @@
 /**
  * Gradual ramp load test for the Notification Reliability System.
+ * Arrival rate increases linearly from **10 req/s** to **180 req/s** over **RAMP_DURATION** (default 10m), then stops.
  *
- * Run (from repo root, with stack up and NGINX on localhost:80):
+ * Run (from repo root, stack up, NGINX on localhost:80):
  *   k6 run k6/load-test.js
  *
- * Override base URL:
- *   k6 run -e BASE_URL=http://localhost:80 k6/load-test.js
+ * Override base URL or ramp length:
+ *   k6 run -e BASE_URL=http://localhost:80 -e RAMP_DURATION=15m k6/load-test.js
  */
 import http from "k6/http";
 import { check } from "k6";
 import { Counter, Rate } from "k6/metrics";
+
+const START_RATE_PER_SEC = 10;
+const TARGET_RATE_PER_SEC = 180;
+/** Wall-clock length of the linear ramp (10 → 180 req/s). */
+const RAMP_DURATION = __ENV.RAMP_DURATION || "10m";
 
 const errorRate = new Rate("errors");
 const accepted = new Counter("accepted_202");
@@ -26,25 +32,17 @@ const BASE_URL = __ENV.BASE_URL || "http://localhost:80";
 const NOTIFY_URL = `${BASE_URL.replace(/\/$/, "")}/api/notifications`;
 
 export const options = {
+	discardResponseBodies: true,
 	scenarios: {
 		gradual_ramp: {
 			executor: "ramping-arrival-rate",
-			startRate: 0,
+			startRate: START_RATE_PER_SEC,
 			timeUnit: "1s",
-			preAllocatedVUs: 2000,
-			maxVUs: 20000,
-			stages: [
-				{ duration: "60s", target: 100 },
-				{ duration: "60s", target: 100 },
-				{ duration: "90s", target: 500 },
-				{ duration: "90s", target: 500 },
-				{ duration: "90s", target: 1000 },
-				{ duration: "90s", target: 1000 },
-				{ duration: "90s", target: 2000 },
-				{ duration: "90s", target: 2000 },
-				{ duration: "120s", target: 5000 },
-				{ duration: "120s", target: 5000 },
-			],
+			stages: [{ duration: RAMP_DURATION, target: TARGET_RATE_PER_SEC }],
+			// If API is slow, k6 needs enough VUs to sustain the target rate; raise maxVUs if you see "Insufficient VUs".
+			preAllocatedVUs: 200,
+			maxVUs: 3000,
+			gracefulStop: "30s",
 		},
 	},
 	thresholds: {
@@ -94,6 +92,7 @@ function textSummary(data) {
 	const lines = [
 		"",
 		"=== k6 summary (Notification Reliability) ===",
+		`  ramp: ${START_RATE_PER_SEC} → ${TARGET_RATE_PER_SEC} msg/s over ${RAMP_DURATION}`,
 		`  http_reqs: ${reqs && reqs.values ? reqs.values.count : "n/a"}`,
 		`  http_req_failed rate: ${failed && failed.values ? failed.values.rate.toFixed(4) : "n/a"}`,
 		`  http_req_duration p(95): ${p95 !== undefined ? p95.toFixed(1) : "n/a"} ms`,

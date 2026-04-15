@@ -9,8 +9,8 @@ Repository: [github.com/VirajBhamre/reliable-notification-system](https://github
 ## What this project is
 
 - **API service** (Spring Boot): validates input, assigns a `notificationId`, publishes a JSON message to RabbitMQ, returns **202 Accepted**. It does **not** write to PostgreSQL on the hot path.
-- **Worker services** (Spring Boot, six containers in Compose): three consumers on `email.main`, three on `sms.main`. Each consumer uses **manual acknowledgements**, **prefetch 100**, and **batched delivery**; inside a batch, work is fanned out to a **fixed pool of 40 threads** that call the mock HTTP APIs.
-- **Mock delivery service**: simulates provider latency (**100–800 ms**), random failures (**configurable rate**, clamped between **5% and 20%** in code), and a mix of **temporary** vs **permanent** error codes.
+- **Worker services** (Spring Boot, twelve containers in Compose): **nine** consumers on `email.main`, **three** on `sms.main`. Each consumer uses **manual acknowledgements**, **prefetch 400**, and **batched delivery**; inside a batch, work is fanned out to a **fixed pool of 40 threads** that call the mock HTTP APIs.
+- **Mock delivery service**: two JVM replicas per channel behind **NGINX `least_conn`** (`mock-email-lb`, `mock-sms-lb`); each instance adds **10–50 ms** random latency per request, a **random ~5–8%** failure probability per request, and a mix of **temporary** vs **permanent** error codes.
 - **PostgreSQL**: source of truth for status, retry count, and failure reasons. **Idempotency** is enforced with `notification_id` as the primary key.
 - **NGINX**: reverse proxy in front of the API (single upstream in the default Compose file; ready to extend for more API replicas).
 - **RabbitMQ**: durable **direct** exchange `notifications.direct`, main/retry/DLQ queues per channel, **TTL + dead-letter** routing for delayed retries.
@@ -66,7 +66,7 @@ sequenceDiagram
   API->>MQ: publish to email.main / sms.main
   API-->>Client: 202 Accepted + id
 
-  MQ->>W: batch prefetch (up to 100)
+  MQ->>W: batch prefetch (up to 400)
   loop each message in batch
     W->>DB: upsert PROCESSING
     W->>M: HTTP send
@@ -114,9 +114,9 @@ flowchart TB
 |--------|----------|
 | Accept | `POST /api/notifications` with `channel`, `recipient`, optional `body`. OpenAPI / Swagger is exposed through NGINX. |
 | Publish | JSON envelope to `notifications.direct` with routing key `email` or `sms`. |
-| Consume | `SimpleRabbitListenerContainerFactory`: **manual ACK**, **prefetch 100**, **consumer batch enabled**, **single concurrent consumer** per worker process (batch is the main unit of work). |
+| Consume | `SimpleRabbitListenerContainerFactory`: **manual ACK**, **prefetch 400**, **consumer batch enabled**, **single concurrent consumer** per worker process (batch is the main unit of work). |
 | Parallelism | `Executors.newFixedThreadPool(40)` processes messages inside one prefetched batch. |
-| DB write path | `INSERT ... ON CONFLICT DO UPDATE` sets `PROCESSING` when a message is first handled; successes use **`UPDATE ... WHERE notification_id IN (...)`**; retries and terminal states use targeted updates. |
+| DB write path | **Bulk** `INSERT ... ON CONFLICT DO UPDATE` sets `PROCESSING` for the whole prefetched batch; successes use **`UPDATE ... WHERE notification_id IN (...)`**; retries and terminal states use targeted updates. |
 | Retry | On temporary failure, worker checks **retry count in DB** against `notification.retry.max-attempts` (default **8**). Backoff: `ttlBaseMs * 2^(retry-1)` capped at **300_000 ms**, implemented as message **expiration** on the way into `*.retry`. |
 | Classify | HTTP **5xx** and I/O errors → **temporary**; **4xx** and mock codes `PERM` / `INVALID` → **permanent**; mock `TEMP` → **temporary**. Malformed JSON → **permanent** (`invalid-payload`). |
 
@@ -201,10 +201,11 @@ Optional volume cleanup (if you introduce named volumes later): `docker compose 
 
 | Area | Where to look |
 |------|----------------|
-| Worker prefetch / batch listener | `worker-service` `RabbitConfig` (`prefetchCount(100)`, manual ACK, batch listener) |
+| Worker prefetch / batch listener | `worker-service` `RabbitConfig` (`prefetchCount(400)`, manual ACK, batch listener) |
 | Thread pool size | `ProcessingConfig` (**40** threads) |
 | Retry policy | `application.yaml` → `notification.retry.max-attempts`, `notification.retry.ttl-base-ms` |
-| Mock failure rate | `docker-compose.yml` → `MOCK_FAILURE_RATE` for `mock-email` / `mock-sms` |
+| Mock failure rate | `mock-delivery-service` `DeliveryController`: **~5–8%** random per request (no env knob) |
+| Mock load balancing | `infra/mock-lb/*.conf` + `infra/mock-lb/Dockerfile`; workers call `mock-*-lb:8080` |
 | Broker topology | `infra/rabbitmq/definitions.json` |
 | Schema | `infra/postgres/init.sql` |
 

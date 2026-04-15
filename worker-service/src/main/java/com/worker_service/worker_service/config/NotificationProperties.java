@@ -24,6 +24,7 @@ public class NotificationProperties {
 	public static class Worker {
 		private String channel = "EMAIL";
 		private String queue = "email.main";
+		private int maxInFlight = 120;
 
 		public String getChannel() {
 			return channel;
@@ -39,6 +40,14 @@ public class NotificationProperties {
 
 		public void setQueue(String queue) {
 			this.queue = queue;
+		}
+
+		public int getMaxInFlight() {
+			return maxInFlight;
+		}
+
+		public void setMaxInFlight(int maxInFlight) {
+			this.maxInFlight = maxInFlight;
 		}
 	}
 
@@ -64,8 +73,7 @@ public class NotificationProperties {
 	}
 
 	public static class Retry {
-		private int maxAttempts = 8;
-		private long ttlBaseMs = 2000L;
+		private int maxAttempts = 5;
 
 		public int getMaxAttempts() {
 			return maxAttempts;
@@ -73,14 +81,6 @@ public class NotificationProperties {
 
 		public void setMaxAttempts(int maxAttempts) {
 			this.maxAttempts = maxAttempts;
-		}
-
-		public long getTtlBaseMs() {
-			return ttlBaseMs;
-		}
-
-		public void setTtlBaseMs(long ttlBaseMs) {
-			this.ttlBaseMs = ttlBaseMs;
 		}
 	}
 }
